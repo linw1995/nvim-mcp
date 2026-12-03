@@ -774,6 +774,7 @@ pub struct TextEdit {
     /// empty string.
     new_text: String,
     /// The actual annotation identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
     annotation_id: Option<String>,
 }
 
@@ -3813,6 +3814,32 @@ mod tests {
         // Test round-trip
         let deserialized: WorkspaceEdit = serde_json::from_str(&json).unwrap();
         assert!(deserialized.changes.is_some());
+    }
+
+    #[test]
+    fn test_text_edit_skips_null_annotation_id() {
+        // `annotationId: null` decodes to vim.NIL in Neovim, which
+        // apply_text_edits treats as a present annotation id. It must be
+        // omitted entirely when unset.
+        let range = r#""range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}"#;
+        let edit: TextEdit =
+            serde_json::from_str(&format!(r#"{{{range},"newText":"x"}}"#)).unwrap();
+        let json = serde_json::to_string(&edit).unwrap();
+        assert!(!json.contains("annotationId"), "{json}");
+        assert!(
+            serde_json::from_str::<TextEdit>(&json)
+                .unwrap()
+                .annotation_id
+                .is_none()
+        );
+        let edit: TextEdit =
+            serde_json::from_str(&format!(r#"{{"annotationId":"a1",{range},"newText":"x"}}"#))
+                .unwrap();
+        assert!(
+            serde_json::to_string(&edit)
+                .unwrap()
+                .contains("\"annotationId\":\"a1\"")
+        );
     }
 
     #[derive(serde::Deserialize)]
