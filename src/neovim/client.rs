@@ -84,7 +84,7 @@ pub trait NeovimClientTrait: Sync {
         client_name: &str,
         document: DocumentIdentifier,
         position: Position,
-    ) -> Result<HoverResult, NeovimError>;
+    ) -> Result<Option<HoverResult>, NeovimError>;
 
     /// Get document symbols for a specific buffer or document
     async fn lsp_document_symbols(
@@ -1023,7 +1023,7 @@ pub enum MarkupKind {
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 pub struct CodeActionResult {
     #[serde(default)]
-    pub result: Vec<CodeAction>,
+    pub result: Option<Vec<CodeAction>>,
 }
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
@@ -1975,8 +1975,9 @@ where
                     .map_err(|e| {
                     NeovimError::Api(format!("Failed to parse code actions: {e}"))
                 })?;
-                debug!("Found {} code actions", actions.result.len());
-                Ok(actions.result)
+                let actions = actions.result.unwrap_or_default();
+                debug!("Found {} code actions", actions.len());
+                Ok(actions)
             }
             Err(e) => {
                 debug!("Failed to get LSP code actions: {}", e);
@@ -1993,7 +1994,7 @@ where
         client_name: &str,
         document: DocumentIdentifier,
         position: Position,
-    ) -> Result<HoverResult, NeovimError> {
+    ) -> Result<Option<HoverResult>, NeovimError> {
         let text_document = self.resolve_text_document_identifier(&document).await?;
 
         let conn = self.connection.as_ref().ok_or_else(|| {
@@ -2026,7 +2027,7 @@ where
             .await
         {
             Ok(result) => {
-                match serde_json::from_str::<NvimExecuteLuaResult<HoverResult>>(
+                match serde_json::from_str::<NvimExecuteLuaResult<Option<HoverResult>>>(
                     result.as_str().unwrap(),
                 ) {
                     Ok(d) => d.into(),
@@ -2454,10 +2455,16 @@ where
             .await
         {
             Ok(result) => {
-                match serde_json::from_str::<NvimExecuteLuaResult<CodeAction>>(
+                match serde_json::from_str::<NvimExecuteLuaResult<Option<CodeAction>>>(
                     result.as_str().unwrap(),
                 ) {
-                    Ok(d) => d.into(),
+                    Ok(d) => match d.into() {
+                        Ok(Some(action)) => Ok(action),
+                        Ok(None) => Err(NeovimError::Api(
+                            "codeAction/resolve returned null result".to_string(),
+                        )),
+                        Err(e) => Err(e),
+                    },
                     Err(e) => {
                         debug!("Failed to parse resolve code action result: {e}");
                         Err(NeovimError::Api(format!(
@@ -2812,8 +2819,9 @@ where
                     .map_err(|e| {
                     NeovimError::Api(format!("Failed to parse code actions: {e}"))
                 })?;
-                debug!("Found {} organize imports actions", actions.result.len());
-                Ok(actions.result)
+                let actions = actions.result.unwrap_or_default();
+                debug!("Found {} organize imports actions", actions.len());
+                Ok(actions)
             }
             Err(e) => {
                 debug!("Failed to get organize imports actions: {}", e);
