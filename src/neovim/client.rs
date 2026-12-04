@@ -22,6 +22,23 @@ use tracing::{debug, info, instrument};
 
 use super::{connection::NeovimConnection, error::NeovimError};
 
+/// LSP request_sync calls share a common prelude (`request_sync.lua`)
+/// that provides `request_sync_lsp`, which handles client lookup, param
+/// decoding, the request itself, and null-result normalization. The
+/// method name is the only per-request difference, so the whole script
+/// is generated here instead of living in per-method .lua files.
+macro_rules! lua_lsp_request {
+    ($method:literal) => {
+        concat!(
+            include_str!("lua/request_sync.lua"),
+            "local client_name, params_raw, timeout_ms, bufnr = unpack({ ... })\n",
+            "return request_sync_lsp(client_name, \"",
+            $method,
+            "\", params_raw, timeout_ms, bufnr)\n"
+        )
+    };
+}
+
 /// Common trait for Neovim client operations
 #[async_trait]
 pub trait NeovimClientTrait: Sync {
@@ -84,7 +101,7 @@ pub trait NeovimClientTrait: Sync {
         client_name: &str,
         document: DocumentIdentifier,
         position: Position,
-    ) -> Result<HoverResult, NeovimError>;
+    ) -> Result<Option<HoverResult>, NeovimError>;
 
     /// Get document symbols for a specific buffer or document
     async fn lsp_document_symbols(
@@ -1023,7 +1040,7 @@ pub enum MarkupKind {
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 pub struct CodeActionResult {
     #[serde(default)]
-    pub result: Vec<CodeAction>,
+    pub result: Option<Vec<CodeAction>>,
 }
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
@@ -1946,7 +1963,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_client_get_code_actions.lua"),
+                lua_lsp_request!("textDocument/codeAction"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -1975,8 +1992,9 @@ where
                     .map_err(|e| {
                     NeovimError::Api(format!("Failed to parse code actions: {e}"))
                 })?;
-                debug!("Found {} code actions", actions.result.len());
-                Ok(actions.result)
+                let actions = actions.result.unwrap_or_default();
+                debug!("Found {} code actions", actions.len());
+                Ok(actions)
             }
             Err(e) => {
                 debug!("Failed to get LSP code actions: {}", e);
@@ -1993,7 +2011,7 @@ where
         client_name: &str,
         document: DocumentIdentifier,
         position: Position,
-    ) -> Result<HoverResult, NeovimError> {
+    ) -> Result<Option<HoverResult>, NeovimError> {
         let text_document = self.resolve_text_document_identifier(&document).await?;
 
         let conn = self.connection.as_ref().ok_or_else(|| {
@@ -2009,7 +2027,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_hover.lua"),
+                lua_lsp_request!("textDocument/hover"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -2026,7 +2044,7 @@ where
             .await
         {
             Ok(result) => {
-                match serde_json::from_str::<NvimExecuteLuaResult<HoverResult>>(
+                match serde_json::from_str::<NvimExecuteLuaResult<Option<HoverResult>>>(
                     result.as_str().unwrap(),
                 ) {
                     Ok(d) => d.into(),
@@ -2066,7 +2084,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_document_symbols.lua"),
+                lua_lsp_request!("textDocument/documentSymbol"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -2113,7 +2131,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_workspace_symbols.lua"),
+                lua_lsp_request!("workspace/symbol"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -2172,7 +2190,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_references.lua"),
+                lua_lsp_request!("textDocument/references"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -2232,7 +2250,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_definition.lua"),
+                lua_lsp_request!("textDocument/definition"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -2285,7 +2303,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_type_definition.lua"),
+                lua_lsp_request!("textDocument/typeDefinition"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -2338,7 +2356,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_implementation.lua"),
+                lua_lsp_request!("textDocument/implementation"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -2391,7 +2409,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_declaration.lua"),
+                lua_lsp_request!("textDocument/declaration"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -2441,7 +2459,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_resolve_code_action.lua"),
+                lua_lsp_request!("codeAction/resolve"),
                 vec![
                     Value::from(client_name),
                     Value::from(serde_json::to_string(&code_action).map_err(|e| {
@@ -2454,10 +2472,16 @@ where
             .await
         {
             Ok(result) => {
-                match serde_json::from_str::<NvimExecuteLuaResult<CodeAction>>(
+                match serde_json::from_str::<NvimExecuteLuaResult<Option<CodeAction>>>(
                     result.as_str().unwrap(),
                 ) {
-                    Ok(d) => d.into(),
+                    Ok(d) => match d.into() {
+                        Ok(Some(action)) => Ok(action),
+                        Ok(None) => Err(NeovimError::Api(
+                            "codeAction/resolve returned null result".to_string(),
+                        )),
+                        Err(e) => Err(e),
+                    },
                     Err(e) => {
                         debug!("Failed to parse resolve code action result: {e}");
                         Err(NeovimError::Api(format!(
@@ -2539,7 +2563,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_prepare_rename.lua"),
+                lua_lsp_request!("textDocument/prepareRename"),
                 vec![
                     Value::from(client_name),
                     Value::from(
@@ -2597,7 +2621,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_rename.lua"),
+                lua_lsp_request!("textDocument/rename"),
                 vec![
                     Value::from(client_name),
                     Value::from(
@@ -2657,7 +2681,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_formatting.lua"),
+                lua_lsp_request!("textDocument/formatting"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -2720,7 +2744,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_range_formatting.lua"),
+                lua_lsp_request!("textDocument/rangeFormatting"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -2790,7 +2814,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_client_get_code_actions.lua"),
+                lua_lsp_request!("textDocument/codeAction"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -2812,8 +2836,9 @@ where
                     .map_err(|e| {
                     NeovimError::Api(format!("Failed to parse code actions: {e}"))
                 })?;
-                debug!("Found {} organize imports actions", actions.result.len());
-                Ok(actions.result)
+                let actions = actions.result.unwrap_or_default();
+                debug!("Found {} organize imports actions", actions.len());
+                Ok(actions)
             }
             Err(e) => {
                 debug!("Failed to get organize imports actions: {}", e);
@@ -3062,7 +3087,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_call_hierarchy_prepare.lua"),
+                lua_lsp_request!("textDocument/prepareCallHierarchy"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -3112,7 +3137,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_call_hierarchy_incoming_calls.lua"),
+                lua_lsp_request!("callHierarchy/incomingCalls"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -3162,7 +3187,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_call_hierarchy_outgoing_calls.lua"),
+                lua_lsp_request!("callHierarchy/outgoingCalls"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -3213,7 +3238,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_type_hierarchy_prepare.lua"),
+                lua_lsp_request!("textDocument/prepareTypeHierarchy"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -3262,7 +3287,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_type_hierarchy_supertypes.lua"),
+                lua_lsp_request!("typeHierarchy/supertypes"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
@@ -3307,7 +3332,7 @@ where
         match conn
             .nvim
             .execute_lua(
-                include_str!("lua/lsp_type_hierarchy_subtypes.lua"),
+                lua_lsp_request!("typeHierarchy/subtypes"),
                 vec![
                     Value::from(client_name), // client_name
                     Value::from(
