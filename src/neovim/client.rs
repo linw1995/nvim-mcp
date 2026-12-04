@@ -4116,4 +4116,16 @@ mod tests {
                 .contains("Timeout waiting for notification")
         );
     }
+
+    #[test]
+    fn test_formatting_null_result_parses() {
+        type R = NvimExecuteLuaResult<Option<Vec<TextEdit>>>;
+        let r: Result<Option<Vec<TextEdit>>, NeovimError> =
+            serde_json::from_str::<R>(r#"{"result":null}"#)
+                .unwrap()
+                .into();
+        assert!(r.unwrap().is_none());
+        // vim.json.encode({}) emits "[]", which must not parse as the envelope
+        assert!(serde_json::from_str::<R>("[]").is_err());
+    }
 }

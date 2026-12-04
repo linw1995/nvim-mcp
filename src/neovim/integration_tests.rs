@@ -1162,6 +1162,61 @@ async fn test_lsp_formatting_and_apply_edits() {
 
 #[tokio::test]
 #[traced_test]
+async fn test_lsp_formatting_null_result() {
+    // fake_formatting_lsp.py returns `result: null` like rust-analyzer on a
+    // clean buffer; the empty Lua table used to encode as "[]" and fail parsing
+    let temp_dir = TempDir::new().expect("Failed to create temp directory");
+    let path = temp_dir.path().join("t.mcpnull");
+    fs::write(&path, "x\n").expect("Failed to write temp file");
+    let (client, _guard) = setup_auto_connected_client_ipc_advance_with_options(
+        &generate_random_ipc_path(),
+        get_testdata_path("cfg_fake_formatting.lua")
+            .to_str()
+            .unwrap(),
+        path.to_str().unwrap(),
+        // the fake server publishes no diagnostics, so skip that wait
+        AutoConnectAdvanceOptions {
+            wait_for_lsp_ready: true,
+            wait_for_diagnostics: false,
+            timeout_ms: 15000,
+        },
+    )
+    .await;
+
+    use crate::neovim::FormattingOptions;
+    let options = FormattingOptions {
+        tab_size: 4,
+        insert_spaces: true,
+        trim_trailing_whitespace: None,
+        insert_final_newline: None,
+        trim_final_newlines: None,
+        extras: std::collections::HashMap::new(),
+    };
+    let doc = DocumentIdentifier::from_buffer_id(0);
+    let range = Range {
+        start: Position {
+            line: 0,
+            character: 0,
+        },
+        end: Position {
+            line: 0,
+            character: 1,
+        },
+    };
+    for result in [
+        client
+            .lsp_formatting("fake_fmt", doc.clone(), options.clone())
+            .await,
+        client
+            .lsp_range_formatting("fake_fmt", doc, range, options)
+            .await,
+    ] {
+        assert!(result.as_ref().is_ok_and(|e| e.is_empty()), "{result:?}");
+    }
+}
+
+#[tokio::test]
+#[traced_test]
 async fn test_lsp_apply_text_edits() {
     // Create a temporary directory and file
     let temp_dir = TempDir::new().expect("Failed to create temp directory");
