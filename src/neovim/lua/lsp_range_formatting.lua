@@ -24,4 +24,5 @@ if err then
     })
 end
 
-return vim.json.encode(result)
+-- a null result decodes to {}, which vim.json.encode emits as "[]"
+return vim.json.encode(result and result.result and result or { result = vim.NIL })
