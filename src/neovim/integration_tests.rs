@@ -1162,6 +1162,170 @@ async fn test_lsp_formatting_and_apply_edits() {
 
 #[tokio::test]
 #[traced_test]
+async fn test_lsp_request_sync_null_result() {
+    // fake_null_lsp.py returns `result: null` for every request. All
+    // request_sync scripts share the request_sync.lua prelude, which
+    // normalizes empty results to { result = vim.NIL }; they must surface
+    // as Ok(None)/empty collections or a clean error, never a parse failure.
+    let temp_dir = TempDir::new().expect("Failed to create temp directory");
+    let path = temp_dir.path().join("t.mcpnull");
+    fs::write(&path, "x\n").expect("Failed to write temp file");
+    let (client, _guard) = setup_auto_connected_client_ipc_advance_with_options(
+        &generate_random_ipc_path(),
+        get_testdata_path("cfg_fake_null.lua").to_str().unwrap(),
+        path.to_str().unwrap(),
+        // the fake server publishes no diagnostics, so skip that wait
+        AutoConnectAdvanceOptions {
+            wait_for_lsp_ready: true,
+            wait_for_diagnostics: false,
+            timeout_ms: 15000,
+        },
+    )
+    .await;
+
+    let name = "fake_null";
+    let doc = DocumentIdentifier::from_buffer_id(0);
+    let pos = Position {
+        line: 0,
+        character: 0,
+    };
+    let range = Range {
+        start: Position {
+            line: 0,
+            character: 0,
+        },
+        end: Position {
+            line: 0,
+            character: 1,
+        },
+    };
+
+    use crate::neovim::FormattingOptions;
+    let options = FormattingOptions {
+        tab_size: 4,
+        insert_spaces: true,
+        trim_trailing_whitespace: None,
+        insert_final_newline: None,
+        trim_final_newlines: None,
+        extras: std::collections::HashMap::new(),
+    };
+
+    // Hierarchy items: same JSON shape for type and call hierarchy
+    let item_json = r#"{
+        "name": "Foo",
+        "kind": 5,
+        "uri": "file:///tmp/fake.mcpnull",
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}},
+        "selectionRange": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}}
+    }"#;
+    let type_item: crate::neovim::client::TypeHierarchyItem =
+        serde_json::from_str(item_json).expect("Failed to build TypeHierarchyItem");
+    let call_item: crate::neovim::client::CallHierarchyItem =
+        serde_json::from_str(item_json).expect("Failed to build CallHierarchyItem");
+
+    // Every request_sync tool: Option<T> results must be Ok(None) and
+    // Vec<T> results must be empty. Map each to Result<bool, _> so they
+    // can be checked in one loop.
+    for result in [
+        client
+            .lsp_hover(name, doc.clone(), pos.clone())
+            .await
+            .map(|o| o.is_none()),
+        client
+            .lsp_definition(name, doc.clone(), pos.clone())
+            .await
+            .map(|o| o.is_none()),
+        client
+            .lsp_declaration(name, doc.clone(), pos.clone())
+            .await
+            .map(|o| o.is_none()),
+        client
+            .lsp_type_definition(name, doc.clone(), pos.clone())
+            .await
+            .map(|o| o.is_none()),
+        client
+            .lsp_implementation(name, doc.clone(), pos.clone())
+            .await
+            .map(|o| o.is_none()),
+        client
+            .lsp_document_symbols(name, doc.clone())
+            .await
+            .map(|o| o.is_none()),
+        client
+            .lsp_workspace_symbols(name, "x")
+            .await
+            .map(|o| o.is_none()),
+        client
+            .lsp_prepare_rename(name, doc.clone(), pos.clone())
+            .await
+            .map(|o| o.is_none()),
+        client
+            .lsp_rename(name, doc.clone(), pos.clone(), "y")
+            .await
+            .map(|o| o.is_none()),
+        client
+            .lsp_references(name, doc.clone(), pos.clone(), true)
+            .await
+            .map(|v| v.is_empty()),
+        client
+            .lsp_get_code_actions(name, doc.clone(), range.clone())
+            .await
+            .map(|v| v.is_empty()),
+        client
+            .lsp_get_organize_imports_actions(name, doc.clone())
+            .await
+            .map(|v| v.is_empty()),
+        client
+            .lsp_formatting(name, doc.clone(), options.clone())
+            .await
+            .map(|v| v.is_empty()),
+        client
+            .lsp_range_formatting(name, doc.clone(), range.clone(), options)
+            .await
+            .map(|v| v.is_empty()),
+        client
+            .lsp_type_hierarchy_prepare(name, doc.clone(), pos.clone())
+            .await
+            .map(|o| o.is_none()),
+        client
+            .lsp_type_hierarchy_supertypes(name, type_item.clone())
+            .await
+            .map(|o| o.is_none()),
+        client
+            .lsp_type_hierarchy_subtypes(name, type_item)
+            .await
+            .map(|o| o.is_none()),
+        client
+            .lsp_call_hierarchy_prepare(name, doc.clone(), pos.clone())
+            .await
+            .map(|o| o.is_none()),
+        client
+            .lsp_call_hierarchy_incoming_calls(name, call_item.clone())
+            .await
+            .map(|o| o.is_none()),
+        client
+            .lsp_call_hierarchy_outgoing_calls(name, call_item)
+            .await
+            .map(|o| o.is_none()),
+    ] {
+        assert!(result.as_ref().is_ok_and(|&empty| empty), "{result:?}");
+    }
+
+    // codeAction/resolve returns a bare CodeAction (non-Option): null must
+    // surface as a clean error, not a serde parse failure
+    let action: crate::neovim::client::CodeAction =
+        serde_json::from_str(r#"{"title": "Fix"}"#).expect("Failed to build CodeAction");
+    let result = client.lsp_resolve_code_action(name, action).await;
+    assert!(
+        result
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("null result")),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+#[traced_test]
 async fn test_lsp_apply_text_edits() {
     // Create a temporary directory and file
     let temp_dir = TempDir::new().expect("Failed to create temp directory");

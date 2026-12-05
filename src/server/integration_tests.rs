@@ -1955,6 +1955,104 @@ async fn test_read_absolute_path() -> Result<(), Box<dyn std::error::Error>> {
 
 #[tokio::test]
 #[traced_test]
+async fn test_read_path_indexing() -> Result<(), Box<dyn std::error::Error>> {
+    info!("Testing read path-form indexing matches buffer semantics");
+
+    let (service, connection_id, _guard) = setup_connected_service!(
+        get_testdata_path("cfg_lsp.lua").to_str().unwrap(),
+        get_testdata_path("main.go").to_str().unwrap()
+    );
+
+    let path = get_testdata_path("organize_imports.go")
+        .canonicalize()?
+        .to_string_lossy()
+        .to_string();
+
+    // Path forms index like nvim_buf_get_lines: 0-based, end-exclusive.
+    // organize_imports.go line 4 is `"fmt"`; a 1-based inclusive loop
+    // would also return line 3 (`"os"`).
+    for (start, end, want, not_want) in [(4, 5, "\"fmt\"", "\"os\""), (8, -1, "}", "func main")] {
+        let mut args = Map::new();
+        args.insert(
+            "connection_id".to_string(),
+            Value::String(connection_id.clone()),
+        );
+        args.insert(
+            "document".to_string(),
+            serde_json::json!({ "absolute_path": path }),
+        );
+        args.insert("start".to_string(), Value::Number(start.into()));
+        args.insert("end".to_string(), Value::Number(end.into()));
+
+        let result = service.call_tool(call_tool_req("read", Some(args))).await?;
+        let text = result
+            .content
+            .first()
+            .and_then(|c| c.as_text())
+            .map(|t| t.text.clone())
+            .expect("expected text content");
+        assert!(
+            text.contains(want),
+            "read({start}, {end}) missing {want:?}: {text:?}"
+        );
+        assert!(
+            !text.contains(not_want),
+            "read({start}, {end}) unexpected {not_want:?}: {text:?}"
+        );
+    }
+
+    // Path forms read from disk: unsaved buffer changes are not visible
+    // (use buffer_id for buffer content).
+    let main_go = get_testdata_path("main.go");
+    let mut exec_args = Map::new();
+    exec_args.insert(
+        "connection_id".to_string(),
+        Value::String(connection_id.clone()),
+    );
+    exec_args.insert(
+        "code".to_string(),
+        Value::String(format!(
+            "local b = vim.fn.bufnr(vim.fn.fnamemodify('{}', ':p'))              vim.api.nvim_buf_set_lines(b, 0, 0, false, {{'// DIRTY MARKER'}})",
+            main_go.display()
+        )),
+    );
+    service
+        .call_tool(call_tool_req("exec_lua", Some(exec_args)))
+        .await?;
+
+    let path = main_go.canonicalize()?.to_string_lossy().to_string();
+    let mut args = Map::new();
+    args.insert(
+        "connection_id".to_string(),
+        Value::String(connection_id.clone()),
+    );
+    args.insert(
+        "document".to_string(),
+        serde_json::json!({ "absolute_path": path }),
+    );
+    args.insert("start".to_string(), Value::Number(0.into()));
+    args.insert("end".to_string(), Value::Number(1.into()));
+
+    let result = service.call_tool(call_tool_req("read", Some(args))).await?;
+    let text = result
+        .content
+        .first()
+        .and_then(|c| c.as_text())
+        .map(|t| t.text.clone())
+        .expect("expected text content");
+    assert!(
+        text.contains("package main") && !text.contains("// DIRTY MARKER"),
+        "path read should return disk content, not buffer content: {text:?}"
+    );
+
+    service.cancel().await?;
+    info!("Read path indexing test completed successfully");
+
+    Ok(())
+}
+
+#[tokio::test]
+#[traced_test]
 async fn test_read_invalid_paths() -> Result<(), Box<dyn std::error::Error>> {
     info!("Testing read buffer tool with invalid paths");
 
