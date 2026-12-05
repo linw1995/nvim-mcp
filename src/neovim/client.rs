@@ -452,7 +452,6 @@ impl<T> Clone for NeovimHandler<T> {
     }
 }
 
-#[async_trait]
 impl<T> Handler for NeovimHandler<T>
 where
     T: futures::AsyncWrite + Send + Sync + Unpin + 'static,
