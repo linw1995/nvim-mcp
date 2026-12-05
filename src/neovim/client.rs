@@ -4152,4 +4152,36 @@ mod tests {
         // vim.json.encode({}) emits "[]", which must not parse as the envelope
         assert!(serde_json::from_str::<R>("[]").is_err());
     }
+
+    #[tokio::test]
+    async fn test_neovim_handler_requests_and_notifications() {
+        let handler = NeovimHandler::<futures::io::Sink>::new();
+        let (nvim, _io_handler) =
+            Neovim::new(futures::io::empty(), futures::io::sink(), handler.clone());
+
+        let ping = handler
+            .handle_request("ping".to_string(), vec![], nvim.clone())
+            .await;
+        assert_eq!(ping, Ok(Value::from("pong")));
+
+        let unknown = handler
+            .handle_request("unknown".to_string(), vec![Value::from(1)], nvim.clone())
+            .await;
+        assert_eq!(unknown, Ok(Value::Nil));
+
+        handler
+            .handle_notify(
+                "custom_event".to_string(),
+                vec![Value::from("payload")],
+                nvim,
+            )
+            .await;
+        let notification = handler
+            .notification_tracker()
+            .wait_for_notification("custom_event", Duration::from_millis(50))
+            .await
+            .expect("notification should be recorded");
+        assert_eq!(notification.name, "custom_event");
+        assert_eq!(notification.args, vec![Value::from("payload")]);
+    }
 }
